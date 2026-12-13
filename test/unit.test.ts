@@ -163,3 +163,83 @@ function jobFixture(overrides: Partial<GenerationJob> = {}): GenerationJob {
 function tinyPng(): string {
   return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]).toString("base64");
 }
+
+test("accepts {url} reference images and rejects malformed ones", () => {
+  const model = resolveModel("nano-banana-2", "image");
+  const args = normalizeArguments(model, [
+    { name: "prompt", value: "Continue this visual style" },
+    { name: "reference_images", value: [{ url: "https://example.com/ref.png" }] },
+  ]);
+  assert.deepEqual(args.reference_images, [{ url: "https://example.com/ref.png" }]);
+  assert.throws(() => normalizeArguments(model, [
+    { name: "prompt", value: "x" },
+    { name: "reference_images", value: [{ url: "https://example.com/ref.png", base64: "AAAA" }] },
+  ]), /exactly \{url/);
+  assert.throws(() => normalizeArguments(model, [
+    { name: "prompt", value: "x" },
+    { name: "reference_images", value: [{ url: "file:///etc/passwd" }] },
+  ]), /exactly \{url/);
+});
+
+test("resolves a {url} reference by downloading it server-side", async () => {
+  const manager = managerWithJobs();
+  const png = Buffer.from(tinyPng(), "base64");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(new Uint8Array(png), { status: 200 })) as typeof fetch;
+  try {
+    const resolved = await manager.resolveImageReferences({ reference_images: [{ url: "https://example.com/ref.png" }] });
+    assert.deepEqual(resolved.reference_images, [{ base64: png.toString("base64"), mime_type: "image/png" }]);
+    globalThis.fetch = (async () => new Response("<html>", { status: 200 })) as typeof fetch;
+    await assert.rejects(manager.resolveImageReferences({ reference_images: [{ url: "https://example.com/x" }] }), /INVALID_REFERENCE_URL/);
+    await assert.rejects(manager.resolveImageReferences({ reference_images: [{ url: "http://example.com/x.png" }] }), /only https/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("Veo image-to-video: first/last frame and asset references are validated and sent", async () => {
+  const { videoRequest } = await import("../src/provider.js");
+  const model = resolveModel("veo-3.1", "video");
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]).toString("base64");
+  const args = normalizeArguments(model, [
+    { name: "prompt", value: "The slide comes alive" },
+    { name: "aspect_ratio", value: "9:16" },
+    { name: "first_frame", value: { url: "https://example.com/slide.png" } as any },
+    { name: "last_frame", value: [{ base64: png, mime_type: "image/png" }] as any },
+    { name: "negative_prompt", value: "text, watermark" },
+  ]);
+  assert.deepEqual(args.first_frame, { url: "https://example.com/slide.png" });
+  assert.deepEqual(args.last_frame, { base64: png, mime_type: "image/png" });
+
+  const request = videoRequest({ canonicalModel: "veo-3.1-generate-preview", arguments: { ...args, first_frame: { base64: png, mime_type: "image/png" } } } as GenerationJob) as any;
+  assert.deepEqual(request.image, { imageBytes: png, mimeType: "image/png" });
+  assert.deepEqual(request.config.lastFrame, { imageBytes: png, mimeType: "image/png" });
+  assert.equal(request.config.negativePrompt, "text, watermark");
+  assert.equal(request.config.referenceImages, undefined);
+
+  const assets = videoRequest({ canonicalModel: "m", arguments: { prompt: "p", aspect_ratio: "16:9", duration_seconds: 8, resolution: "720p", reference_images: [{ base64: png, mime_type: "image/png" }] } } as unknown as GenerationJob) as any;
+  assert.deepEqual(assets.config.referenceImages, [{ image: { imageBytes: png, mimeType: "image/png" }, referenceType: "ASSET" }]);
+  assert.equal(assets.image, undefined);
+
+  assert.throws(() => normalizeArguments(model, [{ name: "prompt", value: "x" }, { name: "last_frame", value: { url: "https://e.com/a.png" } as any }]), /requires 'first_frame'/);
+  assert.throws(() => normalizeArguments(model, [
+    { name: "prompt", value: "x" },
+    { name: "first_frame", value: { url: "https://e.com/a.png" } as any },
+    { name: "reference_images", value: [{ url: "https://e.com/b.png" }] as any },
+  ]), /not both/);
+  assert.throws(() => normalizeArguments(model, [{ name: "prompt", value: "x" }, { name: "reference_images", value: [1, 2, 3, 4].map(() => ({ url: "https://e.com/b.png" })) as any }]), /between 1 and 3/);
+});
+
+test("first_frame from a retained image generation resolves to inline bytes", async () => {
+  const manager = new JobManager();
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9]);
+  const source: GenerationJob = {
+    generationId: randomUUID(), kind: "image", model: "gemini-3.1-flash-image", canonicalModel: "gemini-3.1-flash-image",
+    arguments: { prompt: "x" }, estimatedCostUsd: 0, status: "COMPLETED", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  };
+  source.outputs = [await storeBase64(source.generationId, 0, png.toString("base64"), "image/png")];
+  (manager as any).jobs.set(source.generationId, source);
+  const resolved = await manager.resolveImageReferences({ first_frame: { generation_id: source.generationId, index: 0 } });
+  assert.deepEqual(resolved.first_frame, { base64: png.toString("base64"), mime_type: "image/png" });
+  await assert.rejects(manager.resolveImageReferences({ last_frame: { generation_id: randomUUID(), index: 0 } }), /last_frame\[0\]/);
+});

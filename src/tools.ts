@@ -15,10 +15,13 @@ const generationReferenceImageSchema = z.object({
   generation_id: z.string().uuid().describe("generationId of a completed image generation retained by this server."),
   index: z.number().int().nonnegative().default(0).describe("Zero-based output index; defaults to 0."),
 }).strict();
-const referenceImageSchema = z.union([inlineReferenceImageSchema, generationReferenceImageSchema]);
+const urlReferenceImageSchema = z.object({
+  url: z.string().url().describe("Public https URL of a PNG, JPEG or WebP image, e.g. the publicUrl returned by another image server. Preferred over base64."),
+}).strict();
+const referenceImageSchema = z.union([urlReferenceImageSchema, inlineReferenceImageSchema, generationReferenceImageSchema]);
 const argumentsSchema = z.array(z.object({
   name: z.string().min(1),
-  value: z.union([z.string(), z.number(), z.boolean(), z.array(referenceImageSchema)]),
+  value: z.union([z.string(), z.number(), z.boolean(), z.array(referenceImageSchema), referenceImageSchema]),
 })).describe("Kling-compatible name/value argument list.");
 const videoOverlaySchema = z.object({
   text: z.string().trim().min(1).max(240).describe("Card text; never logged."),
@@ -61,6 +64,7 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
       argumentName: "reference_images",
       variants: [
         { format: '{generation_id:uuid,index?:integer=0}', recommended: true, description: "Reuses a retained completed image entirely server-side; no base64 enters the client context." },
+        { format: '{url:string}', recommended: true, description: "Downloads a public https PNG/JPEG/WebP (e.g. another server's signed publicUrl) server-side; no base64 enters the client context." },
         { format: '{base64:string,mime_type:"image/png"|"image/jpeg"|"image/webp"}', recommended: false, description: "Backward-compatible inline image input." },
       ],
       mixingAllowed: true,
@@ -96,11 +100,11 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     return jsonResult(submitPayload(job));
   });
 
-  server.tool("generate_video", "Queue a Veo video generation job and return immediately.", {
+  server.tool("generate_video", "Queue a Veo video generation job and return immediately. Pass first_frame (and optionally last_frame) to animate an existing image, e.g. a carousel slide or a generated image, or up to 3 reference_images to keep a person, product or style consistent.", {
     model: z.string().min(1), arguments: argumentsSchema, taskTraceId: taskTraceIdSchema,
   }, async ({ model, arguments: inputArguments, taskTraceId }) => {
     const spec = resolveModel(model, "video");
-    const args = normalizeArguments(spec, inputArguments);
+    const args = await jobs.resolveImageReferences(normalizeArguments(spec, inputArguments));
     const job = jobs.submit("video", model, args, taskTraceId);
     return jsonResult(submitPayload(job));
   });

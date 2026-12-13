@@ -12,8 +12,8 @@ function imageArguments(resolutions: string[], ratios = commonImageRatios, maxim
     {
       name: "reference_images",
       required: false,
-      description: "Reference images. Prefer {generation_id,index?} to reuse a completed server-side image without moving base64 through the client; inline {base64,mime_type} remains supported.",
-      format: 'array<({generation_id:uuid,index?:integer=0}|{base64:string,mime_type:"image/png"|"image/jpeg"|"image/webp"})>',
+      description: "Reference images. Prefer {generation_id,index?} to reuse a completed server-side image, or {url} for an image from another server (e.g. a signed publicUrl); both keep base64 out of the client context. Inline {base64,mime_type} remains supported.",
+      format: 'array<({generation_id:uuid,index?:integer=0}|{url:string}|{base64:string,mime_type:"image/png"|"image/jpeg"|"image/webp"})>',
       maximumItems: maximumReferenceImages,
     },
     { name: "resolution", required: false, description: "Requested output image size.", allowedValues: resolutions, default: resolutions.includes("1K") ? "1K" : resolutions[0] },
@@ -30,6 +30,26 @@ function videoArguments(resolutions: string[]): ModelSpec["arguments"] {
     { name: "duration_seconds", required: false, description: "Generated clip duration.", allowedValues: [4, 6, 8], default: 8 },
     { name: "with_audio", required: false, description: "Veo 3.1 native audio is always enabled; false is unsupported.", allowedValues: [true], default: true },
     { name: "seed", required: false, description: "Optional seed (improves repeatability but does not guarantee determinism).", minimum: 0, maximum: 2147483647 },
+    { name: "negative_prompt", required: false, description: "What the video must not contain, e.g. 'text, watermark, blurry'." },
+    {
+      name: "first_frame",
+      required: false,
+      description: "Image the video starts from (image-to-video): animate a slide, product shot or generated image. Same formats as image reference_images; match aspect_ratio.",
+      format: '{generation_id:uuid,index?:integer=0}|{url:string}|{base64:string,mime_type:"image/png"|"image/jpeg"|"image/webp"}',
+    },
+    {
+      name: "last_frame",
+      required: false,
+      description: "Image the video ends on (interpolation between first_frame and last_frame). Requires first_frame.",
+      format: '{generation_id:uuid,index?:integer=0}|{url:string}|{base64:string,mime_type:"image/png"|"image/jpeg"|"image/webp"}',
+    },
+    {
+      name: "reference_images",
+      required: false,
+      description: "Up to 3 asset images (a person, product or logo) whose look Veo keeps in the video. Cannot be combined with first_frame.",
+      format: 'array<({generation_id:uuid,index?:integer=0}|{url:string}|{base64:string,mime_type:"image/png"|"image/jpeg"|"image/webp"})>',
+      maximumItems: 3,
+    },
   ];
 }
 

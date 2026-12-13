@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { estimateCost, resolveModel } from "./catalog.js";
 import { audit, auditError, providerStatus } from "./log.js";
+import { fetchReferenceImage } from "./remote-image.js";
 import { generationWasPurged, loadPersistedJob, loadPersistedJobs, outputExists, persistCompletedJob, purgeGeneration } from "./media.js";
 import { composeVideoOverlay } from "./compositor.js";
 import { GoogleMediaProvider } from "./provider.js";
@@ -74,8 +75,15 @@ export class JobManager {
   }
 
   async resolveImageReferences(args: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const references = args.reference_images as ReferenceImage[] | undefined;
-    if (!references) return args;
+    const out = { ...args };
+    if (args.reference_images) out.reference_images = await this.resolveReferenceList(args.reference_images as ReferenceImage[], "reference_images");
+    for (const frame of ["first_frame", "last_frame"]) {
+      if (args[frame]) out[frame] = (await this.resolveReferenceList([args[frame] as ReferenceImage], frame))[0];
+    }
+    return out;
+  }
+
+  private async resolveReferenceList(references: ReferenceImage[], name: string): Promise<InlineReferenceImage[]> {
     const resolved: InlineReferenceImage[] = [];
     const maxAggregateBytes = Math.floor((Number(process.env.MAX_REFERENCE_INPUT_MB) || 25) * 1024 * 1024);
     let aggregateBytes = 0;
@@ -84,6 +92,10 @@ export class JobManager {
       if ("base64" in reference) {
         aggregateBytes += decodedBase64Size(reference.base64);
         resolved.push(reference);
+      } else if ("url" in reference) {
+        const image = await fetchReferenceImage(reference.url);
+        aggregateBytes += decodedBase64Size(image.base64);
+        resolved.push(image);
       } else {
         let source = this.jobs.get(reference.generation_id);
         if (!source) {
@@ -92,35 +104,35 @@ export class JobManager {
         }
         if (!source) {
           if (await generationWasPurged(reference.generation_id)) {
-            throw new Error(`REFERENCE_GENERATION_EXPIRED: reference_images[${position}] generation_id ${reference.generation_id} has expired or was purged by retention`);
+            throw new Error(`REFERENCE_GENERATION_EXPIRED: ${name}[${position}] generation_id ${reference.generation_id} has expired or was purged by retention`);
           }
-          throw new Error(`REFERENCE_GENERATION_NOT_FOUND: reference_images[${position}] generation_id ${reference.generation_id} does not exist`);
+          throw new Error(`REFERENCE_GENERATION_NOT_FOUND: ${name}[${position}] generation_id ${reference.generation_id} does not exist`);
         }
         if (source.kind === "video") {
-          throw new Error(`REFERENCE_IS_VIDEO: reference_images[${position}] generation_id ${reference.generation_id} is a video generation and cannot be used as an image reference`);
+          throw new Error(`REFERENCE_IS_VIDEO: ${name}[${position}] generation_id ${reference.generation_id} is a video generation and cannot be used as an image reference`);
         }
         if (source.status !== "COMPLETED" || !source.outputs) {
-          throw new Error(`REFERENCE_GENERATION_NOT_COMPLETED: reference_images[${position}] generation_id ${reference.generation_id} has status ${source.status}; wait for COMPLETED`);
+          throw new Error(`REFERENCE_GENERATION_NOT_COMPLETED: ${name}[${position}] generation_id ${reference.generation_id} has status ${source.status}; wait for COMPLETED`);
         }
         const output = source.outputs.find((candidate) => candidate.index === reference.index);
         if (!output) {
           const available = source.outputs.map((candidate) => candidate.index).sort((a, b) => a - b);
-          throw new Error(`REFERENCE_INDEX_OUT_OF_RANGE: reference_images[${position}] index ${reference.index} is unavailable for generation ${reference.generation_id}; available indexes: ${available.join(", ") || "none"}`);
+          throw new Error(`REFERENCE_INDEX_OUT_OF_RANGE: ${name}[${position}] index ${reference.index} is unavailable for generation ${reference.generation_id}; available indexes: ${available.join(", ") || "none"}`);
         }
         if (!(await outputExists(output))) {
-          throw new Error(`REFERENCE_GENERATION_EXPIRED: reference_images[${position}] generation_id ${reference.generation_id} output ${reference.index} has expired or was purged by retention`);
+          throw new Error(`REFERENCE_GENERATION_EXPIRED: ${name}[${position}] generation_id ${reference.generation_id} output ${reference.index} has expired or was purged by retention`);
         }
         if (output.mimeType !== "image/png" && output.mimeType !== "image/jpeg" && output.mimeType !== "image/webp") {
-          throw new Error(`REFERENCE_IS_VIDEO: reference_images[${position}] generation_id ${reference.generation_id} output ${reference.index} is ${output.mimeType}, not an image`);
+          throw new Error(`REFERENCE_IS_VIDEO: ${name}[${position}] generation_id ${reference.generation_id} output ${reference.index} is ${output.mimeType}, not an image`);
         }
         aggregateBytes += output.sizeBytes;
         resolved.push({ base64: (await readFile(output.path)).toString("base64"), mime_type: output.mimeType });
       }
       if (aggregateBytes > maxAggregateBytes) {
-        throw new Error(`REFERENCE_INPUT_TOO_LARGE: reference_images exceed the aggregate MAX_REFERENCE_INPUT_MB limit (${maxAggregateBytes} bytes)`);
+        throw new Error(`REFERENCE_INPUT_TOO_LARGE: ${name} exceed the aggregate MAX_REFERENCE_INPUT_MB limit (${maxAggregateBytes} bytes)`);
       }
     }
-    return { ...args, reference_images: resolved };
+    return resolved;
   }
 
   async refresh(job: GenerationJob): Promise<GenerationJob> {

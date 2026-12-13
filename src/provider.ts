@@ -54,17 +54,7 @@ export class GoogleMediaProvider {
 
   async submitVideo(job: GenerationJob): Promise<unknown> {
     this.assertConfigured();
-    return withRetry("submit_video", () => this.client.models.generateVideos({
-      model: job.canonicalModel,
-      prompt: String(job.arguments.prompt),
-      config: {
-        aspectRatio: String(job.arguments.aspect_ratio),
-        durationSeconds: Number(job.arguments.duration_seconds),
-        resolution: String(job.arguments.resolution),
-        numberOfVideos: 1,
-        ...(job.arguments.seed !== undefined ? { seed: Number(job.arguments.seed) } : {}),
-      },
-    }));
+    return withRetry("submit_video", () => this.client.models.generateVideos(videoRequest(job) as any));
   }
 
   async pollVideo(job: GenerationJob): Promise<{ done: boolean; operation: unknown; outputs?: StoredOutput[] }> {
@@ -98,4 +88,33 @@ export class GoogleMediaProvider {
   private assertConfigured(): void {
     if (!process.env.GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is not configured on the MCP server");
   }
+}
+
+type InlineImage = { base64: string; mime_type: string };
+
+function toImage(reference: unknown): { imageBytes: string; mimeType: string } {
+  const image = reference as InlineImage;
+  return { imageBytes: image.base64, mimeType: image.mime_type };
+}
+
+// Builds the Veo request: text-to-video, image-to-video (first_frame, optional last_frame)
+// or asset references (reference_images, Veo 3.1).
+export function videoRequest(job: GenerationJob): Record<string, unknown> {
+  const args = job.arguments;
+  const references = (args.reference_images as InlineImage[] | undefined) ?? [];
+  return {
+    model: job.canonicalModel,
+    prompt: String(args.prompt),
+    ...(args.first_frame ? { image: toImage(args.first_frame) } : {}),
+    config: {
+      aspectRatio: String(args.aspect_ratio),
+      durationSeconds: Number(args.duration_seconds),
+      resolution: String(args.resolution),
+      numberOfVideos: 1,
+      ...(args.seed !== undefined ? { seed: Number(args.seed) } : {}),
+      ...(args.negative_prompt ? { negativePrompt: String(args.negative_prompt) } : {}),
+      ...(args.last_frame ? { lastFrame: toImage(args.last_frame) } : {}),
+      ...(references.length ? { referenceImages: references.map((reference) => ({ image: toImage(reference), referenceType: "ASSET" })) } : {}),
+    },
+  };
 }

@@ -1,4 +1,4 @@
-import type { GenerationReferenceImage, InlineReferenceImage, ModelSpec, ReferenceImage, ToolArgument } from "./types.js";
+import type { GenerationReferenceImage, InlineReferenceImage, ModelSpec, ReferenceImage, ToolArgument, UrlReferenceImage } from "./types.js";
 
 export function normalizeArguments(model: ModelSpec, input: ToolArgument[]): Record<string, unknown> {
   const result: Record<string, unknown> = {};
@@ -28,8 +28,16 @@ export function normalizeArguments(model: ModelSpec, input: ToolArgument[]): Rec
   if (typeof result.prompt !== "string" || result.prompt.trim().length === 0) throw new Error("'prompt' must be a non-empty string");
   if (String(result.prompt).length > 8000) throw new Error("'prompt' must be at most 8000 characters");
 
-  if (model.type === "image" && result.reference_images !== undefined) {
+  if (result.reference_images !== undefined) {
     result.reference_images = normalizeReferenceImages(model, result.reference_images);
+  }
+  for (const frame of ["first_frame", "last_frame"] as const) {
+    if (result[frame] === undefined) continue;
+    const value = Array.isArray(result[frame]) ? result[frame] : [result[frame]];
+    result[frame] = normalizeReferenceImages(model, value, frame, 1)[0];
+  }
+  if (result.negative_prompt !== undefined && typeof result.negative_prompt !== "string") {
+    throw new Error("'negative_prompt' must be a string");
   }
 
   if (model.type === "video") {
@@ -39,17 +47,21 @@ export function normalizeArguments(model: ModelSpec, input: ToolArgument[]): Rec
       throw new Error(`${resolution} video generation requires duration_seconds=8`);
     }
     if (result.with_audio !== true) throw new Error("Veo 3.1 always generates native audio; with_audio=false is not supported");
+    if (result.last_frame !== undefined && result.first_frame === undefined) throw new Error("'last_frame' requires 'first_frame'");
+    if (result.reference_images !== undefined && result.first_frame !== undefined) {
+      throw new Error("Use either 'first_frame' (image-to-video) or 'reference_images' (asset references), not both");
+    }
   }
 
   return result;
 }
 
-function normalizeReferenceImages(model: ModelSpec, input: unknown): ReferenceImage[] {
-  if (!Array.isArray(input)) throw new Error("'reference_images' must be an array of {base64, mime_type} or {generation_id, index?} objects");
-  const spec = model.arguments.find((argument) => argument.name === "reference_images");
-  const maximumItems = spec?.maximumItems ?? 1;
+function normalizeReferenceImages(model: ModelSpec, input: unknown, name = "reference_images", maximum?: number): ReferenceImage[] {
+  if (!Array.isArray(input)) throw new Error(`'${name}' must be an array of {url}, {base64, mime_type} or {generation_id, index?} objects`);
+  const spec = model.arguments.find((argument) => argument.name === name);
+  const maximumItems = maximum ?? spec?.maximumItems ?? 1;
   if (input.length < 1 || input.length > maximumItems) {
-    throw new Error(`'reference_images' must contain between 1 and ${maximumItems} images for ${model.name}`);
+    throw new Error(`'${name}' must contain between 1 and ${maximumItems} images for ${model.name}`);
   }
 
   const maxPerImageBytes = 20 * 1024 * 1024;
@@ -58,19 +70,26 @@ function normalizeReferenceImages(model: ModelSpec, input: unknown): ReferenceIm
   const normalized: ReferenceImage[] = [];
 
   for (const [index, value] of input.entries()) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`reference_images[${index}] must be an object`);
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${name}[${index}] must be an object`);
     const record = value as Record<string, unknown>;
+    if (Object.hasOwn(record, "url")) {
+      if (Object.keys(record).length !== 1 || typeof record.url !== "string" || !/^https?:\/\//i.test(record.url)) {
+        throw new Error(`${name}[${index}] must be exactly {url: "https://..."} when url is used`);
+      }
+      normalized.push({ url: record.url } satisfies UrlReferenceImage);
+      continue;
+    }
     const hasInline = Object.hasOwn(record, "base64") || Object.hasOwn(record, "mime_type");
     const hasGeneration = Object.hasOwn(record, "generation_id") || Object.hasOwn(record, "index");
-    if (hasInline && hasGeneration) throw new Error(`reference_images[${index}] must use either {base64, mime_type} or {generation_id, index?}, not both`);
+    if (hasInline && hasGeneration) throw new Error(`${name}[${index}] must use either {base64, mime_type} or {generation_id, index?}, not both`);
 
     if (hasGeneration) {
       if (typeof record.generation_id !== "string" || !isUuid(record.generation_id)) {
-        throw new Error(`reference_images[${index}].generation_id must be a valid UUID`);
+        throw new Error(`${name}[${index}].generation_id must be a valid UUID`);
       }
       const outputIndex = record.index ?? 0;
       if (!Number.isInteger(outputIndex) || Number(outputIndex) < 0) {
-        throw new Error(`reference_images[${index}].index must be a non-negative integer`);
+        throw new Error(`${name}[${index}].index must be a non-negative integer`);
       }
       normalized.push({ generation_id: record.generation_id, index: Number(outputIndex) } satisfies GenerationReferenceImage);
       continue;
@@ -78,7 +97,7 @@ function normalizeReferenceImages(model: ModelSpec, input: unknown): ReferenceIm
 
     const rawBase64 = record.base64;
     let mimeType = record.mime_type;
-    if (typeof rawBase64 !== "string" || rawBase64.length === 0) throw new Error(`reference_images[${index}].base64 must be a non-empty string`);
+    if (typeof rawBase64 !== "string" || rawBase64.length === 0) throw new Error(`${name}[${index}].base64 must be a non-empty string`);
     let base64: string = rawBase64;
 
     const dataUri = base64.match(/^data:(image\/(?:png|jpeg|webp));base64,(.+)$/s);
@@ -88,20 +107,20 @@ function normalizeReferenceImages(model: ModelSpec, input: unknown): ReferenceIm
     }
     base64 = base64.replace(/\s/g, "");
     if (!/^[A-Za-z0-9+/]*={0,2}$/.test(base64) || base64.length % 4 !== 0) {
-      throw new Error(`reference_images[${index}].base64 is not valid standard base64`);
+      throw new Error(`${name}[${index}].base64 is not valid standard base64`);
     }
     if (mimeType !== "image/png" && mimeType !== "image/jpeg" && mimeType !== "image/webp") {
-      throw new Error(`reference_images[${index}].mime_type must be image/png, image/jpeg, or image/webp`);
+      throw new Error(`${name}[${index}].mime_type must be image/png, image/jpeg, or image/webp`);
     }
 
     const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
     const decodedBytes = Math.floor(base64.length * 3 / 4) - padding;
-    if (decodedBytes <= 0 || decodedBytes > maxPerImageBytes) throw new Error(`reference_images[${index}] exceeds the 20 MiB per-image limit`);
+    if (decodedBytes <= 0 || decodedBytes > maxPerImageBytes) throw new Error(`${name}[${index}] exceeds the 20 MiB per-image limit`);
     aggregateBytes += decodedBytes;
-    if (aggregateBytes > maxAggregateBytes) throw new Error(`reference_images exceed the aggregate MAX_REFERENCE_INPUT_MB limit (${maxAggregateBytes} bytes)`);
+    if (aggregateBytes > maxAggregateBytes) throw new Error(`${name} exceed the aggregate MAX_REFERENCE_INPUT_MB limit (${maxAggregateBytes} bytes)`);
 
     const header = Buffer.from(base64.slice(0, 24), "base64");
-    if (!mimeMatchesHeader(mimeType, header)) throw new Error(`reference_images[${index}] content does not match ${mimeType}`);
+    if (!mimeMatchesHeader(mimeType, header)) throw new Error(`${name}[${index}] content does not match ${mimeType}`);
     normalized.push({ base64, mime_type: mimeType } satisfies InlineReferenceImage);
   }
   return normalized;
