@@ -1,4 +1,4 @@
-import type { GenerationReferenceImage, InlineReferenceImage, ModelSpec, ReferenceImage, ToolArgument } from "./types.js";
+import type { GenerationReferenceImage, InlineReferenceImage, ModelSpec, ReferenceImage, ToolArgument, UrlReferenceImage } from "./types.js";
 
 export function normalizeArguments(model: ModelSpec, input: ToolArgument[]): Record<string, unknown> {
   const result: Record<string, unknown> = {};
@@ -45,7 +45,7 @@ export function normalizeArguments(model: ModelSpec, input: ToolArgument[]): Rec
 }
 
 function normalizeReferenceImages(model: ModelSpec, input: unknown): ReferenceImage[] {
-  if (!Array.isArray(input)) throw new Error("'reference_images' must be an array of {base64, mime_type} or {generation_id, index?} objects");
+  if (!Array.isArray(input)) throw new Error("'reference_images' must be an array of {url}, {base64, mime_type} or {generation_id, index?} objects");
   const spec = model.arguments.find((argument) => argument.name === "reference_images");
   const maximumItems = spec?.maximumItems ?? 1;
   if (input.length < 1 || input.length > maximumItems) {
@@ -60,6 +60,13 @@ function normalizeReferenceImages(model: ModelSpec, input: unknown): ReferenceIm
   for (const [index, value] of input.entries()) {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`reference_images[${index}] must be an object`);
     const record = value as Record<string, unknown>;
+    if (Object.hasOwn(record, "url")) {
+      if (Object.keys(record).length !== 1 || typeof record.url !== "string" || !/^https?:\/\//i.test(record.url)) {
+        throw new Error(`reference_images[${index}] must be exactly {url: "https://..."} when url is used`);
+      }
+      normalized.push({ url: record.url } satisfies UrlReferenceImage);
+      continue;
+    }
     const hasInline = Object.hasOwn(record, "base64") || Object.hasOwn(record, "mime_type");
     const hasGeneration = Object.hasOwn(record, "generation_id") || Object.hasOwn(record, "index");
     if (hasInline && hasGeneration) throw new Error(`reference_images[${index}] must use either {base64, mime_type} or {generation_id, index?}, not both`);

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { estimateCost, resolveModel } from "./catalog.js";
 import { audit, auditError, providerStatus } from "./log.js";
+import { fetchReferenceImage } from "./remote-image.js";
 import { generationWasPurged, loadPersistedJob, loadPersistedJobs, outputExists, persistCompletedJob, purgeGeneration } from "./media.js";
 import { composeVideoOverlay } from "./compositor.js";
 import { GoogleMediaProvider } from "./provider.js";
@@ -84,6 +85,10 @@ export class JobManager {
       if ("base64" in reference) {
         aggregateBytes += decodedBase64Size(reference.base64);
         resolved.push(reference);
+      } else if ("url" in reference) {
+        const image = await fetchReferenceImage(reference.url);
+        aggregateBytes += decodedBase64Size(image.base64);
+        resolved.push(image);
       } else {
         let source = this.jobs.get(reference.generation_id);
         if (!source) {
