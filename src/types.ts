@@ -25,7 +25,12 @@ export interface GenerationReferenceImage {
   index: number;
 }
 
-export type ReferenceImage = InlineReferenceImage | GenerationReferenceImage;
+/** A reference downloaded from a public URL when the job is submitted. */
+export interface UrlReferenceImage {
+  url: string;
+}
+
+export type ReferenceImage = InlineReferenceImage | GenerationReferenceImage | UrlReferenceImage;
 
 export interface VideoOverlay {
   text: string;

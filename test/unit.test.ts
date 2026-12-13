@@ -163,3 +163,36 @@ function jobFixture(overrides: Partial<GenerationJob> = {}): GenerationJob {
 function tinyPng(): string {
   return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]).toString("base64");
 }
+
+test("accepts {url} reference images and rejects malformed ones", () => {
+  const model = resolveModel("nano-banana-2", "image");
+  const args = normalizeArguments(model, [
+    { name: "prompt", value: "Continue this visual style" },
+    { name: "reference_images", value: [{ url: "https://example.com/ref.png" }] },
+  ]);
+  assert.deepEqual(args.reference_images, [{ url: "https://example.com/ref.png" }]);
+  assert.throws(() => normalizeArguments(model, [
+    { name: "prompt", value: "x" },
+    { name: "reference_images", value: [{ url: "https://example.com/ref.png", base64: "AAAA" }] },
+  ]), /exactly \{url/);
+  assert.throws(() => normalizeArguments(model, [
+    { name: "prompt", value: "x" },
+    { name: "reference_images", value: [{ url: "file:///etc/passwd" }] },
+  ]), /exactly \{url/);
+});
+
+test("resolves a {url} reference by downloading it server-side", async () => {
+  const manager = managerWithJobs();
+  const png = Buffer.from(tinyPng(), "base64");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(new Uint8Array(png), { status: 200 })) as typeof fetch;
+  try {
+    const resolved = await manager.resolveImageReferences({ reference_images: [{ url: "https://example.com/ref.png" }] });
+    assert.deepEqual(resolved.reference_images, [{ base64: png.toString("base64"), mime_type: "image/png" }]);
+    globalThis.fetch = (async () => new Response("<html>", { status: 200 })) as typeof fetch;
+    await assert.rejects(manager.resolveImageReferences({ reference_images: [{ url: "https://example.com/x" }] }), /INVALID_REFERENCE_URL/);
+    await assert.rejects(manager.resolveImageReferences({ reference_images: [{ url: "http://example.com/x.png" }] }), /only https/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

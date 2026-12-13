@@ -12,8 +12,8 @@ function imageArguments(resolutions: string[], ratios = commonImageRatios, maxim
     {
       name: "reference_images",
       required: false,
-      description: "Reference images. Prefer {generation_id,index?} to reuse a completed server-side image without moving base64 through the client; inline {base64,mime_type} remains supported.",
-      format: 'array<({generation_id:uuid,index?:integer=0}|{base64:string,mime_type:"image/png"|"image/jpeg"|"image/webp"})>',
+      description: "Reference images. Prefer {generation_id,index?} to reuse a completed server-side image, or {url} for an image from another server (e.g. a signed publicUrl); both keep base64 out of the client context. Inline {base64,mime_type} remains supported.",
+      format: 'array<({generation_id:uuid,index?:integer=0}|{url:string}|{base64:string,mime_type:"image/png"|"image/jpeg"|"image/webp"})>',
       maximumItems: maximumReferenceImages,
     },
     { name: "resolution", required: false, description: "Requested output image size.", allowedValues: resolutions, default: resolutions.includes("1K") ? "1K" : resolutions[0] },

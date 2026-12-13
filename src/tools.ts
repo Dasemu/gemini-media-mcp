@@ -15,7 +15,10 @@ const generationReferenceImageSchema = z.object({
   generation_id: z.string().uuid().describe("generationId of a completed image generation retained by this server."),
   index: z.number().int().nonnegative().default(0).describe("Zero-based output index; defaults to 0."),
 }).strict();
-const referenceImageSchema = z.union([inlineReferenceImageSchema, generationReferenceImageSchema]);
+const urlReferenceImageSchema = z.object({
+  url: z.string().url().describe("Public https URL of a PNG, JPEG or WebP image, e.g. the publicUrl returned by another image server. Preferred over base64."),
+}).strict();
+const referenceImageSchema = z.union([urlReferenceImageSchema, inlineReferenceImageSchema, generationReferenceImageSchema]);
 const argumentsSchema = z.array(z.object({
   name: z.string().min(1),
   value: z.union([z.string(), z.number(), z.boolean(), z.array(referenceImageSchema)]),
@@ -61,6 +64,7 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
       argumentName: "reference_images",
       variants: [
         { format: '{generation_id:uuid,index?:integer=0}', recommended: true, description: "Reuses a retained completed image entirely server-side; no base64 enters the client context." },
+        { format: '{url:string}', recommended: true, description: "Downloads a public https PNG/JPEG/WebP (e.g. another server's signed publicUrl) server-side; no base64 enters the client context." },
         { format: '{base64:string,mime_type:"image/png"|"image/jpeg"|"image/webp"}', recommended: false, description: "Backward-compatible inline image input." },
       ],
       mixingAllowed: true,
