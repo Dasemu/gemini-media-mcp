@@ -12,20 +12,22 @@ import type { GenerationJob } from "../src/types.js";
 await ensureMediaDir();
 after(async () => { await rm(mediaDir, { recursive: true, force: true }); });
 
-test("resolves public aliases and estimates current Veo pricing", () => {
-  const model = resolveModel("veo-3.1-fast", "video");
+test("veo-3.1* names resolve to Gemini Omni Flash and pricing is per second", () => {
+  for (const name of ["veo-3.1", "veo-3.1-fast", "veo-3.1-lite", "gemini-omni-flash", "gemini-omni-1.2-flash"]) {
+    assert.equal(resolveModel(name, "video").canonicalApiModel, "gemini-omni-1.2-flash");
+  }
+  const model = resolveModel("veo-3.1-lite", "video");
   const args = normalizeArguments(model, [
     { name: "prompt", value: "A short vertical brand film" },
-    { name: "resolution", value: "1080p" },
+    { name: "resolution", value: "720p" },
     { name: "duration_seconds", value: 8 },
   ]);
-  assert.equal(model.canonicalApiModel, "veo-3.1-fast-generate-preview");
-  assert.equal(estimateCost(model, args), 0.96);
+  assert.equal(estimateCost(model, args), 0.56);
 });
 
-test("rejects unsupported Veo combinations and audio=false", () => {
-  const model = resolveModel("veo-3.1-lite", "video");
-  assert.throws(() => normalizeArguments(model, [{ name: "prompt", value: "x" }, { name: "resolution", value: "1080p" }, { name: "duration_seconds", value: 4 }]), /requires duration_seconds=8/);
+test("rejects audio=false and accepts short 1080p clips", () => {
+  const model = resolveModel("gemini-omni-flash", "video");
+  assert.doesNotThrow(() => normalizeArguments(model, [{ name: "prompt", value: "x" }, { name: "resolution", value: "1080p" }, { name: "duration_seconds", value: 4 }]));
   assert.throws(() => normalizeArguments(model, [{ name: "prompt", value: "x" }, { name: "with_audio", value: false }]), /Invalid 'with_audio'.*Allowed: true/);
 });
 
@@ -197,8 +199,8 @@ test("resolves a {url} reference by downloading it server-side", async () => {
   }
 });
 
-test("Veo image-to-video: first/last frame and asset references are validated and sent", async () => {
-  const { videoRequest } = await import("../src/provider.js");
+test("image-to-video: first/last frame and asset references are validated and sent to the Interactions API", async () => {
+  const { videoRequest, findVideos } = await import("../src/provider.js");
   const model = resolveModel("veo-3.1", "video");
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]).toString("base64");
   const args = normalizeArguments(model, [
@@ -207,19 +209,32 @@ test("Veo image-to-video: first/last frame and asset references are validated an
     { name: "first_frame", value: { url: "https://example.com/slide.png" } as any },
     { name: "last_frame", value: [{ base64: png, mime_type: "image/png" }] as any },
     { name: "negative_prompt", value: "text, watermark" },
+    { name: "seed", value: 7 },
   ]);
   assert.deepEqual(args.first_frame, { url: "https://example.com/slide.png" });
   assert.deepEqual(args.last_frame, { base64: png, mime_type: "image/png" });
 
-  const request = videoRequest({ canonicalModel: "veo-3.1-generate-preview", arguments: { ...args, first_frame: { base64: png, mime_type: "image/png" } } } as GenerationJob) as any;
-  assert.deepEqual(request.image, { imageBytes: png, mimeType: "image/png" });
-  assert.deepEqual(request.config.lastFrame, { imageBytes: png, mimeType: "image/png" });
-  assert.equal(request.config.negativePrompt, "text, watermark");
-  assert.equal(request.config.referenceImages, undefined);
+  const request = videoRequest({ canonicalModel: "gemini-omni-1.2-flash", arguments: { ...args, first_frame: { base64: png, mime_type: "image/png" } } } as GenerationJob) as any;
+  assert.equal(request.model, "gemini-omni-1.2-flash");
+  assert.equal(request.background, true);
+  assert.deepEqual(request.response_format, { type: "video", aspect_ratio: "9:16", resolution: "720p", duration: "8s", delivery: "inline" });
+  assert.deepEqual(request.generation_config, { video_config: { task: "image_to_video" }, seed: 7 });
+  assert.equal(request.input.length, 3);
+  assert.match(request.input[0].text, /The slide comes alive[\s\S]*final frame[\s\S]*must not contain: text, watermark/);
+  assert.deepEqual(request.input[1], { type: "image", data: png, mime_type: "image/png" });
 
-  const assets = videoRequest({ canonicalModel: "m", arguments: { prompt: "p", aspect_ratio: "16:9", duration_seconds: 8, resolution: "720p", reference_images: [{ base64: png, mime_type: "image/png" }] } } as unknown as GenerationJob) as any;
-  assert.deepEqual(assets.config.referenceImages, [{ image: { imageBytes: png, mimeType: "image/png" }, referenceType: "ASSET" }]);
-  assert.equal(assets.image, undefined);
+  const assets = videoRequest({ canonicalModel: "m", arguments: { prompt: "p", aspect_ratio: "16:9", duration_seconds: 6, resolution: "720p", reference_images: [{ base64: png, mime_type: "image/png" }] } } as unknown as GenerationJob) as any;
+  assert.equal(assets.generation_config.video_config.task, "reference_to_video");
+  assert.equal(assets.response_format.duration, "6s");
+  assert.deepEqual(assets.input[1], { type: "image", data: png, mime_type: "image/png" });
+
+  const text = videoRequest({ canonicalModel: "m", arguments: { prompt: "p", aspect_ratio: "16:9", duration_seconds: 8, resolution: "720p" } } as unknown as GenerationJob) as any;
+  assert.equal(text.generation_config.video_config.task, "text_to_video");
+  assert.equal(text.input.length, 1);
+
+  assert.deepEqual(findVideos({ steps: [{ type: "thought" }, { type: "model_output", content: [{ type: "text", text: "ok" }, { type: "video", data: "AAA", mime_type: "video/mp4" }] }] }), [{ type: "video", data: "AAA", mime_type: "video/mp4" }]);
+  assert.deepEqual(findVideos({ output_video: { type: "video", uri: "https://x/v.mp4" } }), [{ type: "video", uri: "https://x/v.mp4" }]);
+  assert.deepEqual(findVideos({ steps: [] }), []);
 
   assert.throws(() => normalizeArguments(model, [{ name: "prompt", value: "x" }, { name: "last_frame", value: { url: "https://e.com/a.png" } as any }]), /requires 'first_frame'/);
   assert.throws(() => normalizeArguments(model, [

@@ -1,6 +1,7 @@
 import type { ModelSpec } from "./types.js";
 
 export const PRICING_REFERENCE_DATE = "2026-08-14";
+export const OMNI_PRICING_REFERENCE_DATE = "2026-12-14";
 export const PRICING_SOURCE = "https://ai.google.dev/gemini-api/docs/pricing";
 
 const commonImageRatios = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
@@ -25,10 +26,10 @@ function imageArguments(resolutions: string[], ratios = commonImageRatios, maxim
 function videoArguments(resolutions: string[]): ModelSpec["arguments"] {
   return [
     { name: "prompt", required: true, description: "Video prompt; may include dialogue, sound and ambience cues." },
-    { name: "resolution", required: false, description: "Output resolution. 1080p and 4k require an 8 second duration.", allowedValues: resolutions, default: "720p" },
+    { name: "resolution", required: false, description: "Output resolution. 720p is the cheapest option suitable for social video.", allowedValues: resolutions, default: "720p" },
     { name: "aspect_ratio", required: false, description: "Output orientation.", allowedValues: ["16:9", "9:16"], default: "16:9" },
     { name: "duration_seconds", required: false, description: "Generated clip duration.", allowedValues: [4, 6, 8], default: 8 },
-    { name: "with_audio", required: false, description: "Veo 3.1 native audio is always enabled; false is unsupported.", allowedValues: [true], default: true },
+    { name: "with_audio", required: false, description: "Native audio is always generated; false is unsupported.", allowedValues: [true], default: true },
     { name: "seed", required: false, description: "Optional seed (improves repeatability but does not guarantee determinism).", minimum: 0, maximum: 2147483647 },
     { name: "negative_prompt", required: false, description: "What the video must not contain, e.g. 'text, watermark, blurry'." },
     {
@@ -46,7 +47,7 @@ function videoArguments(resolutions: string[]): ModelSpec["arguments"] {
     {
       name: "reference_images",
       required: false,
-      description: "Up to 3 asset images (a person, product or logo) whose look Veo keeps in the video. Cannot be combined with first_frame.",
+      description: "Up to 3 asset images (a person, product or logo) whose look the model keeps in the video. Cannot be combined with first_frame.",
       format: 'array<({generation_id:uuid,index?:integer=0}|{url:string}|{base64:string,mime_type:"image/png"|"image/jpeg"|"image/webp"})>',
       maximumItems: 3,
     },
@@ -91,31 +92,13 @@ export const MODEL_CATALOG: ModelSpec[] = [
     pricing: { currency: "USD", referenceDate: PRICING_REFERENCE_DATE, basis: "per output image (text input/tokens excluded)", rates: { "1K": 0.039 }, source: PRICING_SOURCE },
   },
   {
-    name: "veo-3.1",
-    aliases: ["veo-3.1-standard"],
-    description: "Veo 3.1 Preview standard; highest-quality video with native audio, up to 4K.",
+    name: "gemini-omni-flash",
+    aliases: ["gemini-omni-1.2-flash", "omni-flash", "veo-3.1", "veo-3.1-standard", "veo-3.1-fast", "veo-3.1-lite"],
+    description: "Gemini Omni 1.2 Flash; video with native audio from text, a first frame or asset references. Replaces Veo 3.1 (its preview models were shut down on the Gemini API on 2026-10-22); the old veo-3.1* names are aliases.",
     type: "video",
-    canonicalApiModel: "veo-3.1-generate-preview",
-    arguments: videoArguments(["720p", "1080p", "4k"]),
-    pricing: { currency: "USD", referenceDate: PRICING_REFERENCE_DATE, basis: "per generated second, with audio", rates: { "720p": 0.4, "1080p": 0.4, "4k": 0.6 }, source: PRICING_SOURCE },
-  },
-  {
-    name: "veo-3.1-fast",
-    aliases: [],
-    description: "Veo 3.1 Fast Preview; optimized for fast, high-throughput social and advertising workflows.",
-    type: "video",
-    canonicalApiModel: "veo-3.1-fast-generate-preview",
-    arguments: videoArguments(["720p", "1080p", "4k"]),
-    pricing: { currency: "USD", referenceDate: PRICING_REFERENCE_DATE, basis: "per generated second, with audio", rates: { "720p": 0.1, "1080p": 0.12, "4k": 0.3 }, source: PRICING_SOURCE },
-  },
-  {
-    name: "veo-3.1-lite",
-    aliases: [],
-    description: "Veo 3.1 Lite Preview; lowest-cost native-audio video generation at 720p or 1080p.",
-    type: "video",
-    canonicalApiModel: "veo-3.1-lite-generate-preview",
-    arguments: videoArguments(["720p", "1080p"]),
-    pricing: { currency: "USD", referenceDate: PRICING_REFERENCE_DATE, basis: "per generated second, with audio", rates: { "720p": 0.05, "1080p": 0.08 }, source: PRICING_SOURCE },
+    canonicalApiModel: "gemini-omni-1.2-flash",
+    arguments: videoArguments(["360p", "720p", "1080p", "4k"]),
+    pricing: { currency: "USD", referenceDate: OMNI_PRICING_REFERENCE_DATE, basis: "per generated second, with audio ($12 per 1M video output tokens)", rates: { "360p": 0.023, "720p": 0.07, "1080p": 0.104, "4k": 0.209 }, source: PRICING_SOURCE },
   },
 ];
 

@@ -1,6 +1,6 @@
 # Gemini Veo Media MCP
 
-Remote, stateless (Streamable HTTP) MCP server for image generation with Gemini and video generation with Veo 3.1. It follows the `submit + poll` contract: `generate_image`/`generate_video` return a UUID immediately and `query_tasks` delivers the final result.
+Remote, stateless (Streamable HTTP) MCP server for image generation with Gemini and video generation with Gemini Omni Flash (Veo 3.1 names are accepted as aliases; the Veo preview models were shut down on the Gemini API on 2026-10-22). It follows the `submit + poll` contract: `generate_image`/`generate_video` return a UUID immediately and `query_tasks` delivers the final result.
 
 ## Quick start
 
