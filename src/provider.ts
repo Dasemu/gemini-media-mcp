@@ -1,4 +1,5 @@
 import { GoogleGenAI } from "@google/genai";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { mediaDir, registerDownloaded, removeOutputs, storeBase64 } from "./media.js";
 import { withRetry } from "./retry.js";
@@ -52,37 +53,48 @@ export class GoogleMediaProvider {
     }
   }
 
+  // Video runs on Gemini Omni Flash through the Interactions API: the Veo 3.1
+  // preview models were shut down on the Gemini API on 2026-10-22.
   async submitVideo(job: GenerationJob): Promise<unknown> {
     this.assertConfigured();
-    return withRetry("submit_video", () => this.client.models.generateVideos(videoRequest(job) as any));
+    const interaction: any = await withRetry("submit_video", () => (this.client as any).interactions.create(videoRequest(job)));
+    if (!interaction?.id) throw new Error("Video generation was not accepted (no interaction id)");
+    return { interactionId: interaction.id };
   }
 
   async pollVideo(job: GenerationJob): Promise<{ done: boolean; operation: unknown; outputs?: StoredOutput[] }> {
     this.assertConfigured();
-    if (!job.operation) return { done: false, operation: job.operation };
-    const operation: any = await withRetry("poll_video", () => this.client.operations.getVideosOperation({ operation: job.operation as any }));
-    if (!operation?.done) return { done: false, operation };
-    if (operation.error) {
-      const error = new Error(operation.error.message || "Veo generation failed") as Error & { code?: number };
-      error.code = operation.error.code;
-      throw error;
+    const interactionId = (job.operation as { interactionId?: string } | undefined)?.interactionId;
+    if (!interactionId) return { done: false, operation: job.operation };
+    const interaction: any = await withRetry("poll_video", () => (this.client as any).interactions.get(interactionId));
+    const status = String(interaction?.status ?? "");
+    if (PENDING_STATUSES.has(status)) return { done: false, operation: job.operation };
+    if (status !== "completed") {
+      const detail = interaction?.errors?.[0]?.message || interaction?.output_text;
+      throw new Error(`Video generation ${status || "failed"}${detail ? `: ${detail}` : ""}`);
     }
 
-    const videos = operation?.response?.generatedVideos ?? [];
-    if (videos.length === 0) throw new Error("Veo operation completed without a video");
+    const videos = findVideos(interaction);
+    if (videos.length === 0) throw new Error("Video generation completed without a video");
     const outputs: StoredOutput[] = [];
-    for (let index = 0; index < videos.length; index += 1) {
-      const video = videos[index]?.video;
-      if (video?.videoBytes) {
-        outputs.push(await storeBase64(job.generationId, index, video.videoBytes, video.mimeType || "video/mp4"));
-        continue;
+    try {
+      for (let index = 0; index < videos.length; index += 1) {
+        const video = videos[index];
+        const mimeType = video.mime_type || "video/mp4";
+        if (video.data) {
+          outputs.push(await storeBase64(job.generationId, index, video.data, mimeType));
+          continue;
+        }
+        if (!video.uri) throw new Error("Video generation returned an invalid video reference");
+        const tempPath = path.join(mediaDir, `${job.generationId}-${index}.download`);
+        await withRetry("download_video", () => downloadVideo(video.uri as string, tempPath));
+        outputs.push(await registerDownloaded(job.generationId, index, tempPath, mimeType));
       }
-      if (!video) throw new Error("Veo returned an invalid video reference");
-      const tempPath = path.join(mediaDir, `${job.generationId}-${index}.download`);
-      await withRetry("download_video", () => this.client.files.download({ file: video, downloadPath: tempPath }));
-      outputs.push(await registerDownloaded(job.generationId, index, tempPath, video.mimeType || "video/mp4"));
+    } catch (error) {
+      await removeOutputs(outputs);
+      throw error;
     }
-    return { done: true, operation, outputs };
+    return { done: true, operation: job.operation, outputs };
   }
 
   private assertConfigured(): void {
@@ -91,30 +103,64 @@ export class GoogleMediaProvider {
 }
 
 type InlineImage = { base64: string; mime_type: string };
+type VideoBlock = { type?: string; data?: string; uri?: string; mime_type?: string };
 
-function toImage(reference: unknown): { imageBytes: string; mimeType: string } {
+const PENDING_STATUSES = new Set(["queued", "in_progress", "idle", ""]);
+
+function imageInput(reference: unknown): Record<string, unknown> {
   const image = reference as InlineImage;
-  return { imageBytes: image.base64, mimeType: image.mime_type };
+  return { type: "image", data: image.base64, mime_type: image.mime_type };
 }
 
-// Builds the Veo request: text-to-video, image-to-video (first_frame, optional last_frame)
-// or asset references (reference_images, Veo 3.1).
+// Collects video blocks from the interaction: the SDK's output_video shortcut or the model output steps.
+export function findVideos(interaction: any): VideoBlock[] {
+  const fromSteps = (interaction?.steps ?? [])
+    .flatMap((step: any) => (step?.type === "model_output" ? step?.content ?? [] : []))
+    .filter((block: VideoBlock) => block?.type === "video" && (block.data || block.uri));
+  if (fromSteps.length) return fromSteps;
+  const single = interaction?.output_video as VideoBlock | undefined;
+  return single && (single.data || single.uri) ? [single] : [];
+}
+
+async function downloadVideo(uri: string, destination: string): Promise<void> {
+  const response = await fetch(uri, { headers: { "x-goog-api-key": process.env.GEMINI_API_KEY ?? "" } });
+  if (!response.ok) {
+    const error = new Error(`Video download failed with HTTP ${response.status}`) as Error & { status?: number };
+    error.status = response.status;
+    throw error;
+  }
+  await writeFile(destination, Buffer.from(await response.arrayBuffer()));
+}
+
+// Builds the Gemini Omni request: text-to-video, image-to-video (first_frame, optional last_frame)
+// or asset references (reference_images).
 export function videoRequest(job: GenerationJob): Record<string, unknown> {
   const args = job.arguments;
   const references = (args.reference_images as InlineImage[] | undefined) ?? [];
+  let prompt = String(args.prompt);
+  if (args.last_frame) prompt += "\n\nThe first image is the opening frame and the second image is the final frame of the video.";
+  if (references.length) prompt += "\n\nKeep the look of the people, products or logos in the reference images consistent throughout the video.";
+  if (args.negative_prompt) prompt += `\n\nThe video must not contain: ${String(args.negative_prompt)}.`;
+
+  const images = args.first_frame
+    ? [args.first_frame, ...(args.last_frame ? [args.last_frame] : [])]
+    : references;
+  const task = args.first_frame ? "image_to_video" : references.length ? "reference_to_video" : "text_to_video";
+
   return {
     model: job.canonicalModel,
-    prompt: String(args.prompt),
-    ...(args.first_frame ? { image: toImage(args.first_frame) } : {}),
-    config: {
-      aspectRatio: String(args.aspect_ratio),
-      durationSeconds: Number(args.duration_seconds),
+    input: [{ type: "text", text: prompt }, ...images.map(imageInput)],
+    response_format: {
+      type: "video",
+      aspect_ratio: String(args.aspect_ratio),
       resolution: String(args.resolution),
-      numberOfVideos: 1,
-      ...(args.seed !== undefined ? { seed: Number(args.seed) } : {}),
-      ...(args.negative_prompt ? { negativePrompt: String(args.negative_prompt) } : {}),
-      ...(args.last_frame ? { lastFrame: toImage(args.last_frame) } : {}),
-      ...(references.length ? { referenceImages: references.map((reference) => ({ image: toImage(reference), referenceType: "ASSET" })) } : {}),
+      duration: `${Number(args.duration_seconds)}s`,
+      delivery: "inline",
     },
+    generation_config: {
+      video_config: { task },
+      ...(args.seed !== undefined ? { seed: Number(args.seed) } : {}),
+    },
+    background: true,
   };
 }

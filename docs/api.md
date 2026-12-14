@@ -1,11 +1,11 @@
 # API and Google credentials
 
-As of the reference date **2026-08-14**, Veo 3.1 Standard, Fast and Lite are available on the paid tier of the **Gemini Developer API**. Both image and video generation therefore use only `GEMINI_API_KEY`; `GOOGLE_APPLICATION_CREDENTIALS`, `GCP_PROJECT_ID` and `GCP_LOCATION` are not required for the models exposed here.
+The Veo 3.1 preview models (`veo-3.1-generate-preview`, `veo-3.1-fast-generate-preview`, `veo-3.1-lite-generate-preview`) were shut down on the Gemini Developer API on **2026-10-22**. Video now uses **Gemini Omni 1.2 Flash** (`gemini-omni-1.2-flash`) through the Interactions API (`interactions.create` with `background: true` and a `video` `response_format`, then `interactions.get` until `completed`). The catalog name is `gemini-omni-flash`; `veo-3.1`, `veo-3.1-fast` and `veo-3.1-lite` stay as aliases so existing callers keep working. Reference pricing (2026-12-14): $12 per 1M video output tokens, about $0.023/s at 360p, $0.07/s at 720p, $0.104/s at 1080p and $0.209/s at 4K. Both image and video generation therefore use only `GEMINI_API_KEY`; `GOOGLE_APPLICATION_CREDENTIALS`, `GCP_PROJECT_ID` and `GCP_LOCATION` are not required for the models exposed here.
 
 Official sources:
 
 - Image: https://ai.google.dev/gemini-api/docs/image-generation
-- Veo: https://ai.google.dev/gemini-api/docs/veo
+- Video (Gemini Omni): https://ai.google.dev/gemini-api/docs/models
 - Pricing: https://ai.google.dev/gemini-api/docs/pricing
 
 The key is never part of MCP schemas or responses. The process starts without a key so that `who_am_i` and health checks work, but jobs fail with `SERVER_NOT_CONFIGURED` until it is configured.
@@ -14,12 +14,12 @@ The key is never part of MCP schemas or responses. The process starts without a 
 
 - `who_am_i`: catalog by type, aliases, arguments, constraints and official reference prices.
 - `generate_image`: non-blocking submission of one or more images.
-- `generate_video`: non-blocking submission of one Veo video.
+- `generate_video`: non-blocking submission of one video (Gemini Omni Flash).
 - `compose_video_overlay`: non-blocking local composition of Pillow cards over a retained video, producing a new `generationId`.
 - `query_tasks`: shared polling and final delivery.
 - `get_usage`: cumulative estimates since the last start. Google does not expose the remaining billing balance through this API.
 
-`arguments` is always a list of `{ "name": ..., "value": ... }`, compatible with the Kling connector pattern. Veo 3.1 always generates audio; `with_audio=false` is rejected explicitly.
+`arguments` is always a list of `{ "name": ..., "value": ... }`, compatible with the Kling connector pattern. Video always includes native audio; `with_audio=false` is rejected explicitly.
 
 ## Chaining reference images
 
