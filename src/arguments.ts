@@ -41,12 +41,7 @@ export function normalizeArguments(model: ModelSpec, input: ToolArgument[]): Rec
   }
 
   if (model.type === "video") {
-    const resolution = String(result.resolution);
-    const duration = Number(result.duration_seconds);
-    if ((resolution === "1080p" || resolution === "4k") && duration !== 8) {
-      throw new Error(`${resolution} video generation requires duration_seconds=8`);
-    }
-    if (result.with_audio !== true) throw new Error("Veo 3.1 always generates native audio; with_audio=false is not supported");
+    if (result.with_audio !== true) throw new Error("Video generation always includes native audio; with_audio=false is not supported");
     if (result.last_frame !== undefined && result.first_frame === undefined) throw new Error("'last_frame' requires 'first_frame'");
     if (result.reference_images !== undefined && result.first_frame !== undefined) {
       throw new Error("Use either 'first_frame' (image-to-video) or 'reference_images' (asset references), not both");

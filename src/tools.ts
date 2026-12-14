@@ -100,7 +100,7 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     return jsonResult(submitPayload(job));
   });
 
-  server.tool("generate_video", "Queue a Veo video generation job and return immediately. Pass first_frame (and optionally last_frame) to animate an existing image, e.g. a carousel slide or a generated image, or up to 3 reference_images to keep a person, product or style consistent.", {
+  server.tool("generate_video", "Queue a video generation job (Gemini Omni Flash; veo-3.1* names are accepted as aliases) and return immediately. Pass first_frame (and optionally last_frame) to animate an existing image, e.g. a carousel slide or a generated image, or up to 3 reference_images to keep a person, product or style consistent.", {
     model: z.string().min(1), arguments: argumentsSchema, taskTraceId: taskTraceIdSchema,
   }, async ({ model, arguments: inputArguments, taskTraceId }) => {
     const spec = resolveModel(model, "video");
