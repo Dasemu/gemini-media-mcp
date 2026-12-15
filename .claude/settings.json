@@ -19,6 +19,15 @@
             "command": "cd \"$CLAUDE_PROJECT_DIR\" && npm run build && PUBLIC_MEDIA_SIGNING_SECRET=12345678901234567890123456789012 npm test"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop-ci.sh\"",
+            "timeout": 1800
+          }
+        ]
       }
     ],
     "SessionStart": [
@@ -27,6 +36,18 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/session-start.sh"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre-bash.sh\"",
+            "timeout": 600
           }
         ]
       }
