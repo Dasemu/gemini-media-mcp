@@ -86,7 +86,7 @@ interface PendingUpload {
 }
 
 export function publicBaseUrlForFiles(): string {
-  return (process.env.MCP_PUBLIC_URL || process.env.PUBLIC_BASE_URL || "http://127.0.0.1:8087").replace(/\/+$/, "");
+  return (process.env.MCP_PUBLIC_URL || process.env.PUBLIC_BASE_URL || `http://127.0.0.1:${Number(process.env.PORT) || 8087}`).replace(/\/+$/, "");
 }
 
 export class UploadStaging {
