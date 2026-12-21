@@ -30,3 +30,7 @@ A single artifact larger than 300 MiB is rejected to protect the LXC disk. There
 3. Second call (same arguments + `requestState`): size, digest and image type are checked, the file becomes a generation and the staged copy is deleted.
 
 The server now runs on the MCP TypeScript SDK 2.x (`@modelcontextprotocol/server`, zod 4) and still answers 2025-era clients statelessly. `MCP_PUBLIC_URL` (falls back to `PUBLIC_BASE_URL`) must be a host that Anthropic approved for the connector, and the reverse proxy must pass `/files/<id>` to this server without basic auth (see `deploy/nginx-location.conf`) (remote-mcp-manager does it automatically). `FILE_STAGING_DIR` defaults to `$TMPDIR/mcp-files`.
+
+### Link-based transfers (no extension, no approval)
+
+Claude only uses the extension for connectors from its directory with approved hosts. Any other client can use plain URLs through the same staging area: `create_upload_url()` returns a one-shot `upload_url` (an hour, up to `MAX_REFERENCE_UPLOAD_MB`) and an `upload_id`; send the file with `curl -sf -X PUT --data-binary @ref.png '<upload_url>'` and call `claim_uploaded_image(upload_id)`, which returns the same `reference: {generation_id, index: 0}` as `upload_reference_image`. Downloads need no extension either: `query_tasks` already returns an expiring signed `outputs[].publicUrl` to `curl -O` or open in a browser.
