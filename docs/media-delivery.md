@@ -11,3 +11,13 @@ To publish without copying or moving base64, pass `outputs[].publicUrl` directly
 Completed results are stored on disk, indexed by `generationId`, with bytes, MIME type, SHA-256 and index in an atomic manifest. They are restored after a service restart and kept **7 days (168 hours)** by default via `MEDIA_RETENTION_HOURS`. A task cleans up files and manifests every 15 minutes; small tombstones are kept for 30 days to distinguish purged IDs from nonexistent ones. Jobs still pending remain volatile in-memory state.
 
 A single artifact larger than 300 MiB is rejected to protect the LXC disk. There are no silent retries for moderation or validation failures; only up to 2 retries (3 attempts in total), logged, for 429, 5xx and transient network failures.
+
+
+## File downloads (MCP files extension)
+
+`get_file` hands a completed generation to the client as a file download, following the experimental MCP extension `io.modelcontextprotocol/files` (`downloads` in the result `_meta`). It returns the same HMAC-signed `/public-media/` URL that `query_tasks` exposes, with `size`, base64url SHA-256 and `credentials: "omit"`; the URL is not repeated in the result text.
+
+- The file is only offered when the call itself declares `download` in `params._meta["io.modelcontextprotocol/clientCapabilities"]` (MCP revision 2026-07-28 clients). Other clients get a text result saying no file was delivered, pointing to `outputs[].publicUrl`.
+- Claude only transfers files for connectors added from the Connectors Directory whose file hosts Anthropic approved. The host of `PUBLIC_BASE_URL` must be one of them.
+- With remote-mcp-manager only `/mcp` is proxied, so `PUBLIC_BASE_URL` must point at a host that serves `/public-media/` directly.
+- Uploads (the other half of the extension) are not implemented: they need the 2.x SDK (`input_required` results) and the 1.x SDK in use here cannot return them.
