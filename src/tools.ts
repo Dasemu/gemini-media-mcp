@@ -1,10 +1,13 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { fromJsonSchema, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { callDeclaresDownload, downloadResult, downloadTargets, notDeliveredResult } from "./file-transfer.js";
+import { callDeclares, downloadResult, downloadTargets, fileArgumentSchema, type FileArgument, FileTransferRefusal, InvalidRequestState, notDeliveredResult, type UploadStaging } from "./file-transfer.js";
 import { normalizeArguments } from "./arguments.js";
 import { MODEL_CATALOG, PRICING_REFERENCE_DATE, resolveModel } from "./catalog.js";
 import { JobManager } from "./jobs.js";
-import { maxInlineBytes, outputExists, outputPayload } from "./media.js";
+import { loadPersistedJob, maxInlineBytes, outputExists, outputPayload, persistCompletedJob, storeBase64 } from "./media.js";
 import { publicMediaSigningConfigured, publicMediaTtlSeconds } from "./public-media.js";
 
 const taskTraceIdSchema = z.string().uuid().optional().describe("Optional UUID used to group related calls.");
@@ -32,9 +35,20 @@ const videoOverlaySchema = z.object({
   duration: z.number().finite().min(0.5).max(60).describe("Seconds the card remains visible, including 250ms fades."),
 }).strict();
 
-export function registerTools(server: McpServer, jobs: JobManager): void {
+const maxReferenceUploadBytes = Math.floor((Number(process.env.MAX_REFERENCE_UPLOAD_MB) || 20) * 1024 * 1024);
+const uploadedFileInput = fromJsonSchema<{ file: FileArgument }>({
+  type: "object",
+  properties: { file: fileArgumentSchema({ accept: ["image/png", "image/jpeg"], maxSize: maxReferenceUploadBytes, description: `A PNG or JPEG of up to ${Math.floor(maxReferenceUploadBytes / 1024 / 1024)} MiB.` }) },
+  required: ["file"],
+} as never);
+
+function defineTool(server: McpServer, name: string, description: string, shape: z.ZodRawShape, callback: (args: any, ctx: ServerContext) => unknown): void {
+  server.registerTool(name, { description, inputSchema: z.object(shape) }, callback as never);
+}
+
+export function registerTools(server: McpServer, jobs: JobManager, staging: UploadStaging): void {
   const retentionHours = Number(process.env.MEDIA_RETENTION_HOURS) || 168;
-  server.tool("who_am_i", "List available Google image/video models, accepted arguments and current cost estimates.", {
+  defineTool(server, "who_am_i", "List available Google image/video models, accepted arguments and current cost estimates.", {
     taskTraceId: taskTraceIdSchema,
   }, async ({ taskTraceId }) => jsonResult({
     service: "Gemini Veo Media MCP",
@@ -92,7 +106,7 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     },
   }));
 
-  server.tool("generate_image", "Queue a Gemini image generation job and return immediately.", {
+  defineTool(server, "generate_image", "Queue a Gemini image generation job and return immediately.", {
     model: z.string().min(1), arguments: argumentsSchema, taskTraceId: taskTraceIdSchema,
   }, async ({ model, arguments: inputArguments, taskTraceId }) => {
     const spec = resolveModel(model, "image");
@@ -101,7 +115,7 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     return jsonResult(submitPayload(job));
   });
 
-  server.tool("generate_video", "Queue a video generation job (Gemini Omni Flash; veo-3.1* names are accepted as aliases) and return immediately. Pass first_frame (and optionally last_frame) to animate an existing image, e.g. a carousel slide or a generated image, or up to 3 reference_images to keep a person, product or style consistent.", {
+  defineTool(server, "generate_video", "Queue a video generation job (Gemini Omni Flash; veo-3.1* names are accepted as aliases) and return immediately. Pass first_frame (and optionally last_frame) to animate an existing image, e.g. a carousel slide or a generated image, or up to 3 reference_images to keep a person, product or style consistent.", {
     model: z.string().min(1), arguments: argumentsSchema, taskTraceId: taskTraceIdSchema,
   }, async ({ model, arguments: inputArguments, taskTraceId }) => {
     const spec = resolveModel(model, "video");
@@ -110,7 +124,7 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     return jsonResult(submitPayload(job));
   });
 
-  server.tool("compose_video_overlay", "Queue a local Pillow/ffmpeg composition over a retained completed 9:16 video. Returns a new generationId immediately; poll it with query_tasks and publish outputs[].publicUrl directly.", {
+  defineTool(server, "compose_video_overlay", "Queue a local Pillow/ffmpeg composition over a retained completed 9:16 video. Returns a new generationId immediately; poll it with query_tasks and publish outputs[].publicUrl directly.", {
     base_generation_id: z.string().uuid().describe("generationId of a retained COMPLETED video/mp4 from this server."),
     overlays: z.array(videoOverlaySchema).min(1).max(10),
     taskTraceId: taskTraceIdSchema,
@@ -119,7 +133,7 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     return jsonResult(submitPayload(job));
   });
 
-  server.tool("query_tasks", "Poll either an image or video generation job. Compact output is the default and includes an expiring publicUrl that can be passed directly to SocialMCP publish_post.", {
+  defineTool(server, "query_tasks", "Poll either an image or video generation job. Compact output is the default and includes an expiring publicUrl that can be passed directly to SocialMCP publish_post.", {
     generationId: z.string().uuid(),
     taskTraceId: taskTraceIdSchema,
     include_base64: z.boolean().default(false).describe("Default false. Outputs include publicUrl and omit base64. Set true only for explicit inline delivery."),
@@ -143,12 +157,12 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     return jsonResult(payload, job.status === "FAILED");
   });
 
-  server.tool("get_file", "Hand a completed generation's file(s) to the client as a file download (MCP file transfers extension). Use after query_tasks reports COMPLETED. Clients without file download support get a message pointing to outputs[].publicUrl instead.", {
+  defineTool(server, "get_file", "Hand a completed generation's file(s) to the client as a file download (MCP file transfers extension). Use after query_tasks reports COMPLETED. Clients without file download support get a message pointing to outputs[].publicUrl instead.", {
     generationId: z.string().uuid(),
     index: z.number().int().min(0).optional().describe("Zero-based output index; omit to download every output (max 10)."),
     taskTraceId: taskTraceIdSchema,
   }, async ({ generationId, index, taskTraceId }, extra) => {
-    const job = jobs.get(generationId);
+    const job = jobs.get(generationId) ?? await loadPersistedJob(generationId);
     if (!job) return jsonResult({ generationId, status: "FAILED", error: { code: "JOB_NOT_FOUND", message: "Unknown or expired generationId", retryable: false } }, true);
     if (taskTraceId && job.taskTraceId && taskTraceId !== job.taskTraceId) {
       return jsonResult({ generationId, status: "FAILED", error: { code: "TRACE_ID_MISMATCH", message: "taskTraceId does not match this generation", retryable: false } }, true);
@@ -161,11 +175,40 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     if (!(await Promise.all(selected.map(outputExists))).every(Boolean)) {
       return jsonResult({ generationId, status: "FAILED", error: { code: "MEDIA_EXPIRED", message: "Generated media is no longer available", retryable: false } }, true);
     }
-    if (!callDeclaresDownload(extra._meta)) return notDeliveredResult(generationId);
+    if (!callDeclares(extra, "download")) return notDeliveredResult(generationId);
     return downloadResult(downloadTargets(selected, process.env.PUBLIC_BASE_URL || "http://127.0.0.1:8087", generationId.slice(0, 8)));
   });
 
-  server.tool("get_usage", "Return process-local estimated generation usage; Google does not expose remaining billing quota here.", {
+  server.registerTool("upload_reference_image", { inputSchema: uploadedFileInput, annotations: { title: "Upload a reference image", readOnlyHint: false, destructiveHint: true }, description: "Receive an image the user attached in Claude (MCP file upload) and keep it as a retained image generation, so it can be used as a reference: pass {generation_id, index: 0} from the result in generate_image/generate_video reference_images, first_frame or last_frame. PNG or JPEG only. Needs a client with file upload support; otherwise pass {url} or {base64} references directly." }, (async ({ file }: { file: FileArgument }, ctx: ServerContext) => {
+    try {
+      const state = ctx.mcpReq.requestState<string>();
+      if (state === undefined) {
+        const pending = await staging.requestUpload(ctx, "upload_reference_image", { file }, file, { maxSize: maxReferenceUploadBytes, accept: ["image/png", "image/jpeg"] });
+        if (pending) return pending;
+        return jsonResult({ status: "FAILED", error: { code: "EMPTY_FILE", message: "The file is empty", retryable: false } }, true);
+      }
+      const staged = await staging.finishUpload("upload_reference_image", { file }, state);
+      try {
+        const generationId = randomUUID();
+        const output = await storeBase64(generationId, 0, (await readFile(staged)).toString("base64"), file.mimeType);
+        if (output.mimeType !== "image/png" && output.mimeType !== "image/jpeg") {
+          await import("node:fs/promises").then((fs) => fs.unlink(output.path)).catch(() => undefined);
+          return jsonResult({ status: "FAILED", error: { code: "UNSUPPORTED_IMAGE", message: "Only PNG and JPEG images are accepted", retryable: false } }, true);
+        }
+        const now = new Date().toISOString();
+        await persistCompletedJob({ generationId, kind: "image", model: "uploaded", canonicalModel: "uploaded", arguments: {}, estimatedCostUsd: 0, status: "COMPLETED", createdAt: now, startedAt: now, completedAt: now, updatedAt: now, outputs: [output] });
+        return jsonResult({ generationId, status: "COMPLETED", reference: { generation_id: generationId, index: 0 }, mimeType: output.mimeType, sizeBytes: output.sizeBytes, retentionHours });
+      } finally {
+        await staging.discard(staged);
+      }
+    } catch (error) {
+      if (error instanceof InvalidRequestState) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Invalid or expired requestState");
+      if (error instanceof FileTransferRefusal) return jsonResult({ status: "FAILED", error: { code: "UPLOAD_REFUSED", message: error.message, retryable: false } }, true);
+      throw error;
+    }
+  }) as never);
+
+  defineTool(server, "get_usage", "Return process-local estimated generation usage; Google does not expose remaining billing quota here.", {
     taskTraceId: taskTraceIdSchema,
   }, async ({ taskTraceId }) => jsonResult({ taskTraceId, ...jobs.usage(), pricingReferenceDate: PRICING_REFERENCE_DATE }));
 }

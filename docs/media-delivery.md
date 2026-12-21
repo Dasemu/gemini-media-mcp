@@ -20,4 +20,13 @@ A single artifact larger than 300 MiB is rejected to protect the LXC disk. There
 - The file is only offered when the call itself declares `download` in `params._meta["io.modelcontextprotocol/clientCapabilities"]` (MCP revision 2026-07-28 clients). Other clients get a text result saying no file was delivered, pointing to `outputs[].publicUrl`.
 - Claude only transfers files for connectors added from the Connectors Directory whose file hosts Anthropic approved. The host of `PUBLIC_BASE_URL` must be one of them.
 - With remote-mcp-manager only `/mcp` is proxied, so `PUBLIC_BASE_URL` must point at a host that serves `/public-media/` directly.
-- Uploads (the other half of the extension) are not implemented: they need the 2.x SDK (`input_required` results) and the 1.x SDK in use here cannot return them.
+
+### File uploads
+
+`upload_reference_image(file)` receives an image the user attached in Claude (PNG or JPEG, up to `MAX_REFERENCE_UPLOAD_MB`, default 20) and keeps it as a retained image generation (`model: "uploaded"`). The result's `reference: {generation_id, index: 0}` goes straight into `reference_images`, `first_frame` or `last_frame`.
+
+1. First call: the client sends only the file's metadata; the server answers `input_required` with an upload target `$MCP_PUBLIC_URL/files/<random id>` (`PUT`, `credentials: "omit"`).
+2. The client PUTs the bytes there. `UploadStaging` (`src/file-transfer.ts`) accepts exactly the declared size, once, within an hour.
+3. Second call (same arguments + `requestState`): size, digest and image type are checked, the file becomes a generation and the staged copy is deleted.
+
+The server now runs on the MCP TypeScript SDK 2.x (`@modelcontextprotocol/server`, zod 4) and still answers 2025-era clients statelessly. `MCP_PUBLIC_URL` (falls back to `PUBLIC_BASE_URL`) must be a host that Anthropic approved for the connector, and the reverse proxy must pass `/files/<id>` to this server without basic auth (see `deploy/nginx-location.conf`) (remote-mcp-manager does it automatically). `FILE_STAGING_DIR` defaults to `$TMPDIR/mcp-files`.
