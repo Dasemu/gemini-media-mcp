@@ -9,7 +9,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
-    "test": "MEDIA_DIR=/tmp/gemini-veo-mcp-tests-$$ node --import tsx --test test/unit.test.ts",
+    "test": "MEDIA_DIR=/tmp/gemini-veo-mcp-tests-$$ node --import tsx --test test/unit.test.ts test/file-transfer.test.ts",
     "test:integration": "node --import tsx --test test/integration-real.test.ts",
     "test:integration:compose": "node --import tsx --test test/integration-compose-real.test.ts"
   },

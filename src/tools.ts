@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { callDeclaresDownload, downloadResult, downloadTargets, notDeliveredResult } from "./file-transfer.js";
 import { normalizeArguments } from "./arguments.js";
 import { MODEL_CATALOG, PRICING_REFERENCE_DATE, resolveModel } from "./catalog.js";
 import { JobManager } from "./jobs.js";
@@ -140,6 +141,28 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
       payload.outputs = await outputPayload(job.outputs, process.env.PUBLIC_BASE_URL || "http://127.0.0.1:8087", include_base64);
     }
     return jsonResult(payload, job.status === "FAILED");
+  });
+
+  server.tool("get_file", "Hand a completed generation's file(s) to the client as a file download (MCP file transfers extension). Use after query_tasks reports COMPLETED. Clients without file download support get a message pointing to outputs[].publicUrl instead.", {
+    generationId: z.string().uuid(),
+    index: z.number().int().min(0).optional().describe("Zero-based output index; omit to download every output (max 10)."),
+    taskTraceId: taskTraceIdSchema,
+  }, async ({ generationId, index, taskTraceId }, extra) => {
+    const job = jobs.get(generationId);
+    if (!job) return jsonResult({ generationId, status: "FAILED", error: { code: "JOB_NOT_FOUND", message: "Unknown or expired generationId", retryable: false } }, true);
+    if (taskTraceId && job.taskTraceId && taskTraceId !== job.taskTraceId) {
+      return jsonResult({ generationId, status: "FAILED", error: { code: "TRACE_ID_MISMATCH", message: "taskTraceId does not match this generation", retryable: false } }, true);
+    }
+    if (job.status !== "COMPLETED" || !job.outputs) {
+      return jsonResult({ generationId, status: job.status, error: { code: "NOT_COMPLETED", message: "The generation has no files yet; poll query_tasks until COMPLETED", retryable: true } }, true);
+    }
+    const selected = index === undefined ? job.outputs : job.outputs.filter((output) => output.index === index);
+    if (selected.length === 0) return jsonResult({ generationId, status: "FAILED", error: { code: "OUTPUT_NOT_FOUND", message: `No output with index ${index}`, retryable: false } }, true);
+    if (!(await Promise.all(selected.map(outputExists))).every(Boolean)) {
+      return jsonResult({ generationId, status: "FAILED", error: { code: "MEDIA_EXPIRED", message: "Generated media is no longer available", retryable: false } }, true);
+    }
+    if (!callDeclaresDownload(extra._meta)) return notDeliveredResult(generationId);
+    return downloadResult(downloadTargets(selected, process.env.PUBLIC_BASE_URL || "http://127.0.0.1:8087", generationId.slice(0, 8)));
   });
 
   server.tool("get_usage", "Return process-local estimated generation usage; Google does not expose remaining billing quota here.", {
