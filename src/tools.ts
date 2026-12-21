@@ -179,6 +179,34 @@ export function registerTools(server: McpServer, jobs: JobManager, staging: Uplo
     return downloadResult(downloadTargets(selected, process.env.PUBLIC_BASE_URL || "http://127.0.0.1:8087", generationId.slice(0, 8)));
   });
 
+  async function keepUploadedImage(staged: string, mimeType: string) {
+    const generationId = randomUUID();
+    const output = await storeBase64(generationId, 0, (await readFile(staged)).toString("base64"), mimeType);
+    if (output.mimeType !== "image/png" && output.mimeType !== "image/jpeg") {
+      await import("node:fs/promises").then((fs) => fs.unlink(output.path)).catch(() => undefined);
+      return jsonResult({ status: "FAILED", error: { code: "UNSUPPORTED_IMAGE", message: "Only PNG and JPEG images are accepted", retryable: false } }, true);
+    }
+    const now = new Date().toISOString();
+    await persistCompletedJob({ generationId, kind: "image", model: "uploaded", canonicalModel: "uploaded", arguments: {}, estimatedCostUsd: 0, status: "COMPLETED", createdAt: now, startedAt: now, completedAt: now, updatedAt: now, outputs: [output] });
+    return jsonResult({ generationId, status: "COMPLETED", reference: { generation_id: generationId, index: 0 }, mimeType: output.mimeType, sizeBytes: output.sizeBytes, retentionHours });
+  }
+
+  defineTool(server, "create_upload_url", "Get a one-shot URL (valid for an hour, up to MAX_REFERENCE_UPLOAD_MB) to which a local PNG/JPEG is sent with a plain HTTP PUT, e.g. `curl -sf -X PUT --data-binary @ref.png '<upload_url>'`, without passing the bytes through the chat. Then call claim_uploaded_image with the returned upload_id. Works with any client that can run curl; no MCP file transfer support or connector approval needed.", {}, async () => {
+    try { return jsonResult(await staging.reserveUpload(maxReferenceUploadBytes)); } catch (error) { return jsonResult({ status: "FAILED", error: { code: "UPLOAD_UNAVAILABLE", message: error instanceof Error ? error.message : String(error), retryable: false } }, true); }
+  });
+
+  defineTool(server, "claim_uploaded_image", "Keep the image PUT to a create_upload_url URL as a retained image generation, so it can be used as a reference: pass {generation_id, index: 0} from the result in generate_image/generate_video reference_images, first_frame or last_frame. PNG or JPEG only.", {
+    upload_id: z.string().min(32).max(128),
+  }, async ({ upload_id }) => {
+    try {
+      const staged = await staging.takeUpload(upload_id);
+      try { return await keepUploadedImage(staged, "application/octet-stream"); } finally { await staging.discard(staged); }
+    } catch (error) {
+      if (error instanceof FileTransferRefusal) return jsonResult({ status: "FAILED", error: { code: "UPLOAD_REFUSED", message: error.message, retryable: false } }, true);
+      throw error;
+    }
+  });
+
   server.registerTool("upload_reference_image", { inputSchema: uploadedFileInput, annotations: { title: "Upload a reference image", readOnlyHint: false, destructiveHint: true }, description: "Receive an image the user attached in Claude (MCP file upload) and keep it as a retained image generation, so it can be used as a reference: pass {generation_id, index: 0} from the result in generate_image/generate_video reference_images, first_frame or last_frame. PNG or JPEG only. Needs a client with file upload support; otherwise pass {url} or {base64} references directly." }, (async ({ file }: { file: FileArgument }, ctx: ServerContext) => {
     try {
       const state = ctx.mcpReq.requestState<string>();
@@ -189,15 +217,7 @@ export function registerTools(server: McpServer, jobs: JobManager, staging: Uplo
       }
       const staged = await staging.finishUpload("upload_reference_image", { file }, state);
       try {
-        const generationId = randomUUID();
-        const output = await storeBase64(generationId, 0, (await readFile(staged)).toString("base64"), file.mimeType);
-        if (output.mimeType !== "image/png" && output.mimeType !== "image/jpeg") {
-          await import("node:fs/promises").then((fs) => fs.unlink(output.path)).catch(() => undefined);
-          return jsonResult({ status: "FAILED", error: { code: "UNSUPPORTED_IMAGE", message: "Only PNG and JPEG images are accepted", retryable: false } }, true);
-        }
-        const now = new Date().toISOString();
-        await persistCompletedJob({ generationId, kind: "image", model: "uploaded", canonicalModel: "uploaded", arguments: {}, estimatedCostUsd: 0, status: "COMPLETED", createdAt: now, startedAt: now, completedAt: now, updatedAt: now, outputs: [output] });
-        return jsonResult({ generationId, status: "COMPLETED", reference: { generation_id: generationId, index: 0 }, mimeType: output.mimeType, sizeBytes: output.sizeBytes, retentionHours });
+        return await keepUploadedImage(staged, file.mimeType);
       } finally {
         await staging.discard(staged);
       }
