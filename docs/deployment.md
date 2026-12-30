@@ -1,4 +1,17 @@
-# Deployment on LXC 210 (Alpine/OpenRC)
+# Deployment
+
+Two ways to run it: behind [remote-mcp-manager](https://github.com/Dasemu/remote-mcp-manager)
+(Nixpacks build from `nixpacks.toml`, authenticated `/mcp/<slug>` proxy) or on an LXC container
+under OpenRC with nginx (below).
+
+## remote-mcp-manager
+
+Install from the repo URL, set `GEMINI_API_KEY` and `PUBLIC_MEDIA_SIGNING_SECRET` (>= 32 chars) and
+deploy; the manager injects `HOST`/`PORT`. Limitation: the manager proxies only `/mcp/<slug>`, so the
+HMAC-signed public media route is not exposed. Clients that need public download URLs must use the
+LXC/nginx setup, or put a route for that path in front of the container yourself.
+
+## LXC 210 (Alpine/OpenRC)
 
 The operational install lives in `/opt/gemini-veo-mcp`, runs as `mcp:mcp`, binds to `127.0.0.1:8087` and is supervised by OpenRC (`gemini-veo-mcp`). nginx protects `/media-mcp/` with Basic auth and leaves only `/media-mcp/public-media/` public; the application requires a valid, expiring HMAC signature on that route.
 
